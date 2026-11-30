@@ -729,6 +729,125 @@ function ActividadForm(props) {
 }
 
 // ── DETALLE CLIENTE ───────────────────────────────────────────────────────────
+// ── DOCUMENTOS DEL CLIENTE (órdenes de compra, etc.) ─────────────────
+var DOC_BUCKET="clientes-archivos";
+var ADJ_TIPOS=["Orden de compra","Factura","Albarán firmado","Presupuesto aceptado","Contrato","Otro"];
+function stHdr(extra){var h={"apikey":SB_KEY,"Authorization":"Bearer "+SB_KEY};if(HDR["x-session-token"])h["x-session-token"]=HDR["x-session-token"];return Object.assign(h,extra||{});}
+async function stSubir(ruta,file){
+  var r=await fetch(SB_URL+"/storage/v1/object/"+DOC_BUCKET+"/"+ruta,{method:"POST",headers:stHdr({"Content-Type":file.type||"application/octet-stream","x-upsert":"false"}),body:file});
+  if(!r.ok)throw new Error(await r.text());
+}
+async function stUrlFirmada(ruta){
+  var r=await fetch(SB_URL+"/storage/v1/object/sign/"+DOC_BUCKET+"/"+ruta,{method:"POST",headers:stHdr({"Content-Type":"application/json"}),body:JSON.stringify({expiresIn:600})});
+  if(!r.ok)throw new Error(await r.text());
+  var j=await r.json();return SB_URL+"/storage/v1"+(j.signedURL||j.signedUrl);
+}
+async function stBorrar(ruta){
+  var r=await fetch(SB_URL+"/storage/v1/object/"+DOC_BUCKET+"/"+ruta,{method:"DELETE",headers:stHdr()});
+  if(!r.ok&&r.status!==404)throw new Error(await r.text());
+}
+function fmtEur(n){return n==null||n===""?"":Number(n).toLocaleString("es-ES",{minimumFractionDigits:2,maximumFractionDigits:2})+" €";}
+function fmtFecha(f){if(!f)return "";var p=String(f).slice(0,10).split("-");return p[2]+"/"+p[1]+"/"+p[0];}
+
+function DocumentosCliente(props){
+  var cliente=props.cliente,usuario=props.usuario||"";
+  var [docs,setDocs]=useState([]);
+  var [cargando,setCargando]=useState(true);
+  var [abierto,setAbierto]=useState(false);
+  var [file,setFile]=useState(null);
+  var [f,setF]=useState({tipo:"Orden de compra",fecha_doc:tod(),numero:"",importe:"",notas:""});
+  var [subiendo,setSubiendo]=useState(false);
+  var [filtro,setFiltro]=useState("Todos");
+  var fileRef=useRef(null);
+  function cargar(){
+    setCargando(true);
+    sbGet("cliente_archivos","cliente_id=eq."+cliente.id+"&order=fecha_doc.desc,id.desc")
+      .then(function(r){setDocs(r);setCargando(false);})
+      .catch(function(){setDocs([]);setCargando(false);});
+  }
+  useEffect(cargar,[cliente.id]);
+  function set(k,v){setF(function(o){var n=Object.assign({},o);n[k]=v;return n;});}
+  function reset(){setFile(null);setF({tipo:"Orden de compra",fecha_doc:tod(),numero:"",importe:"",notas:""});if(fileRef.current)fileRef.current.value="";}
+  function elegir(fl){
+    if(!fl)return;
+    if(fl.size>20*1024*1024){alert("El archivo pesa más de 20 MB.");return;}
+    setFile(fl);
+  }
+  async function subir(){
+    if(!file)return;
+    setSubiendo(true);
+    try{
+      var limpio=file.name.normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^\w.\-]+/g,"_");
+      var ruta=cliente.id+"/"+Date.now()+"_"+limpio;
+      await stSubir(ruta,file);
+      var imp=String(f.importe||"").replace(/\./g,"").replace(",",".");
+      await sbPost("cliente_archivos",{cliente_id:cliente.id,tipo:f.tipo,nombre:file.name,ruta:ruta,tamano:file.size,mime:file.type||null,
+        fecha_doc:f.fecha_doc||null,numero:f.numero||null,importe:imp&&!isNaN(+imp)?+imp:null,notas:f.notas||null,subido_por:usuario||null});
+      reset();setAbierto(false);cargar();
+    }catch(e){alert("No se pudo subir el archivo: "+e.message);}
+    setSubiendo(false);
+  }
+  async function ver(d){
+    var w=window.open("","_blank");
+    try{var u=await stUrlFirmada(d.ruta);if(w)w.location.href=u;else window.location.href=u;}
+    catch(e){if(w)w.close();alert("No se pudo abrir: "+e.message);}
+  }
+  async function borrar(d){
+    if(!confirm("¿Eliminar \""+d.nombre+"\"? No se puede deshacer."))return;
+    try{await stBorrar(d.ruta);await sbDel("cliente_archivos",d.id);cargar();}
+    catch(e){alert("No se pudo eliminar: "+e.message);}
+  }
+  var lista=filtro==="Todos"?docs:docs.filter(function(d){return d.tipo===filtro;});
+  var ocs=docs.filter(function(d){return d.tipo==="Orden de compra";});
+  var totalOC=ocs.reduce(function(a,d){return a+(+d.importe||0);},0);
+  var tiposUsados=ADJ_TIPOS.filter(function(t){return docs.some(function(d){return d.tipo===t;});});
+  return <div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:8}}>
+      <div style={{fontSize:12,color:"#666"}}>
+        {ocs.length>0&&<span><b style={{color:"#1a1a1a"}}>{ocs.length}</b> órdenes de compra{totalOC>0&&<span> · total <b style={{color:"#0f6e56"}}>{fmtEur(totalOC)}</b></span>}{ocs[0]&&<span> · última {fmtFecha(ocs[0].fecha_doc)}</span>}</span>}
+      </div>
+      <Btn variant={abierto?"default":"primary"} onClick={function(){setAbierto(!abierto);if(abierto)reset();}} style={{fontSize:12,padding:"5px 12px"}}>{abierto?"Cancelar":"📎 Adjuntar documento"}</Btn>
+    </div>
+    {abierto&&<div style={{background:"#f7f9fc",border:"1px solid #e3e9f2",borderRadius:10,padding:12,marginBottom:12}}>
+      <div onClick={function(){fileRef.current&&fileRef.current.click();}}
+        onDragOver={function(e){e.preventDefault();}} onDrop={function(e){e.preventDefault();elegir(e.dataTransfer.files[0]);}}
+        style={{border:"2px dashed "+(file?"#0f6e56":"#b8c6d9"),borderRadius:8,padding:"14px 10px",textAlign:"center",cursor:"pointer",background:"#fff",fontSize:13,color:file?"#0f6e56":"#666",marginBottom:10}}>
+        {file?<span>📄 <b>{file.name}</b> ({Math.round(file.size/1024)} KB) — pulsa para cambiar</span>:<span>Arrastra aquí el PDF o <u>pulsa para elegirlo</u></span>}
+        <input ref={fileRef} type="file" accept="application/pdf,image/*,.doc,.docx,.xls,.xlsx" style={{display:"none"}} onChange={function(e){elegir(e.target.files[0]);}} />
+      </div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
+        <div style={{flex:"1 1 150px"}}><FL label="Tipo"><Sel value={f.tipo} onChange={function(v){set("tipo",v);}} options={ADJ_TIPOS} /></FL></div>
+        <div style={{flex:"1 1 130px"}}><FL label="Fecha del documento"><Inp type="date" value={f.fecha_doc} onChange={function(v){set("fecha_doc",v);}} /></FL></div>
+        <div style={{flex:"1 1 120px"}}><FL label="Nº pedido / doc."><Inp value={f.numero} onChange={function(v){set("numero",v);}} placeholder="Ej. PO-2026-118" /></FL></div>
+        <div style={{flex:"1 1 110px"}}><FL label="Importe (€)"><Inp value={f.importe} onChange={function(v){set("importe",v);}} placeholder="0,00" /></FL></div>
+      </div>
+      <FL label="Notas (opcional)"><Inp value={f.notas} onChange={function(v){set("notas",v);}} placeholder="Productos, condiciones, entrega…" /></FL>
+      <Btn variant="success" onClick={subir} disabled={!file||subiendo} style={{width:"100%",marginTop:10}}>{subiendo?"Subiendo…":"Guardar documento"}</Btn>
+    </div>}
+    {tiposUsados.length>1&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
+      {["Todos"].concat(tiposUsados).map(function(t){var on=filtro===t;return <button key={t} onClick={function(){setFiltro(t);}} style={{fontSize:11,padding:"3px 10px",borderRadius:12,cursor:"pointer",border:"1px solid "+(on?"#185fa5":"#ddd"),background:on?"#185fa5":"#fff",color:on?"#fff":"#555"}}>{t}</button>;})}
+    </div>}
+    {cargando?<div style={{fontSize:12,color:"#888"}}>Cargando…</div>:
+     lista.length===0?<div style={{fontSize:12,color:"#888"}}>Sin documentos adjuntos.</div>:
+     lista.map(function(d){
+       return <div key={d.id} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",border:"1px solid #eee",borderRadius:8,marginBottom:6,background:"#fff"}}>
+         <div style={{fontSize:20}}>{/pdf/i.test(d.mime||d.nombre)?"📄":/image/i.test(d.mime||"")?"🖼️":"📎"}</div>
+         <div style={{flex:1,minWidth:0}}>
+           <div style={{fontSize:13,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+             {d.tipo}{d.numero&&<span style={{color:"#185fa5"}}> · {d.numero}</span>}{d.importe!=null&&<span style={{color:"#0f6e56"}}> · {fmtEur(d.importe)}</span>}
+           </div>
+           <div style={{fontSize:11,color:"#888",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+             {fmtFecha(d.fecha_doc)} · {d.nombre}{d.subido_por&&<span> · subido por {d.subido_por}</span>}
+           </div>
+           {d.notas&&<div style={{fontSize:11,color:"#555",marginTop:2}}>{d.notas}</div>}
+         </div>
+         <Btn onClick={function(){ver(d);}} style={{fontSize:12,padding:"4px 10px"}}>Ver</Btn>
+         <button onClick={function(){borrar(d);}} title="Eliminar" style={{background:"none",border:"none",cursor:"pointer",fontSize:15,color:"#a32d2d"}}>🗑</button>
+       </div>;
+     })}
+  </div>;
+}
+
 function DetalleCliente(props) {
   var scrollRef=useScrollAlAbrir();
   var cliente=props.cliente,activities=props.activities,onClose=props.onClose,onRePrint=props.onRePrint;
@@ -791,6 +910,8 @@ function DetalleCliente(props) {
           </div>;
         })
       }
+      <Sep label="Documentos y órdenes de compra" />
+      <DocumentosCliente cliente={cliente} usuario={props.usuario} />
       <Sep label={"Historial de actividades ("+cActs.length+")"} />
       {cActs.length===0?<div style={{fontSize:12,color:"#888"}}>Sin actividades.</div>:
         cActs.map(function(a){
@@ -2663,7 +2784,7 @@ function CRM() {
       {showImportCli&&<ImportExcel config={config} clients={clients} onImport={function(){loadAll().then(function(){setShowImportCli(false);});}} onClose={function(){setShowImportCli(false);}} lineaActiva={lineaActiva} />}
       {clientPanel==="new"&&<ClienteForm initial={{}} config={config} clients={clients} onSave={saveClient} onCancel={function(){setClientPanel(null);}} saving={saving} currentUser={currentUser} lineaActiva={lineaActiva} />}
       {clientPanel&&clientPanel!=="new"&&<ClienteForm key={clientPanel.id} initial={clientPanel} config={config} clients={clients} onSave={saveClient} onCancel={function(){setClientPanel(null);}} saving={saving} currentUser={currentUser} lineaActiva={lineaActiva} />}
-      {detalleId&&!clientPanel&&<DetalleCliente key={detalleId} cliente={clients.find(function(c){return c.id===detalleId;})} activities={activitiesFiltLinea} onClose={function(){setDetalleId(null);}} onRePrint={onRePrintFromClient} />}
+      {detalleId&&!clientPanel&&<DetalleCliente key={detalleId} usuario={currentUser&&currentUser.nombre} cliente={clients.find(function(c){return c.id===detalleId;})} activities={activitiesFiltLinea} onClose={function(){setDetalleId(null);}} onRePrint={onRePrintFromClient} />}
       {!clientPanel&&!showImportCli&&<div>
         <div style={{marginBottom:12}}>
           <div style={{position:"relative"}}>
