@@ -848,6 +848,43 @@ function DocumentosCliente(props){
   </div>;
 }
 
+// ── LISTAS DE PRECIOS DEL CLIENTE (generadas en el Módulo de Tarifas) ─────
+var MARCA_LBL={bocado:"Bocado",rietmann:"Rietmann Ibérica"};
+function ListasPreciosCliente(props){
+  var cliente=props.cliente;
+  var [rows,setRows]=useState([]);
+  var [cargando,setCargando]=useState(true);
+  useEffect(function(){
+    setCargando(true);
+    sbGet("pricing_tarifa_log","cliente_id=eq."+cliente.id+"&select=id,created_at,business_line,lista_nombre,fecha_tarifa,idioma,estado,enviado_a,enviado_at,filename,pdf_ruta&order=created_at.desc")
+      .then(function(r){setRows(r);setCargando(false);})
+      .catch(function(){setRows([]);setCargando(false);});
+  },[cliente.id]);
+  async function ver(r){
+    var w=window.open("","_blank");
+    try{var u=await stUrlFirmada(r.pdf_ruta);if(w)w.location.href=u;else window.location.href=u;}
+    catch(e){if(w)w.close();alert("No se pudo abrir: "+e.message);}
+  }
+  if(cargando)return <div style={{fontSize:12,color:"#888"}}>Cargando…</div>;
+  if(rows.length===0)return <div style={{fontSize:12,color:"#888"}}>Todavía no se generaron listas de precios para este cliente. Se guardan solas al descargar o enviar una tarifa desde el Módulo de Tarifas eligiendo este cliente.</div>;
+  return <div>{rows.map(function(r){
+    var enviado=r.estado==="enviado";
+    return <div key={r.id} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",border:"1px solid #eee",borderRadius:8,marginBottom:6,background:"#fff"}}>
+      <div style={{fontSize:20}}>🏷️</div>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontSize:13,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+          {r.lista_nombre||"Lista de precios"} <span style={{color:"#185fa5",fontWeight:400}}>· {MARCA_LBL[r.business_line]||r.business_line}</span>
+        </div>
+        <div style={{fontSize:11,color:"#888"}}>
+          Generada {fmtFecha(r.created_at)}{r.fecha_tarifa&&<span> · fecha tarifa {fmtFecha(r.fecha_tarifa)}</span>} · {r.idioma==="en"?"English":"Español"}
+          {enviado?<span style={{color:"#0f6e56"}}> · enviada a {r.enviado_a}{r.enviado_at&&<span> el {fmtFecha(r.enviado_at)}</span>}</span>:<span> · {r.estado==="aprobado"?"aprobada":"descargada"}</span>}
+        </div>
+      </div>
+      {r.pdf_ruta?<Btn onClick={function(){ver(r);}} style={{fontSize:12,padding:"4px 10px"}}>Ver PDF</Btn>:<span style={{fontSize:11,color:"#aaa"}}>sin PDF</span>}
+    </div>;
+  })}</div>;
+}
+
 function DetalleCliente(props) {
   var scrollRef=useScrollAlAbrir();
   var cliente=props.cliente,activities=props.activities,onClose=props.onClose,onRePrint=props.onRePrint;
@@ -910,6 +947,8 @@ function DetalleCliente(props) {
           </div>;
         })
       }
+      <Sep label="Lista de precios" />
+      <ListasPreciosCliente cliente={cliente} />
       <Sep label="Documentos y órdenes de compra" />
       <DocumentosCliente cliente={cliente} usuario={props.usuario} />
       <Sep label={"Historial de actividades ("+cActs.length+")"} />
